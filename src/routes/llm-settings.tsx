@@ -33,6 +33,7 @@ import {
 } from "#/constants/llm-subscription";
 import { useOpenAISubscriptionModels } from "#/hooks/query/use-llm-subscription-models";
 import { useProviderConnections } from "#/hooks/query/use-provider-connections";
+import type { ProviderConnection } from "#/api/provider-connections-service/provider-connections-service.api";
 import { useActiveBackend } from "#/contexts/active-backend-context";
 import { useDefaultModel, useFreeModels } from "#/hooks/query/use-free-models";
 import {
@@ -44,6 +45,25 @@ import { LLM_PROVIDER_CONNECTION_KEY } from "#/constants/llm-provider-connection
 
 /** Dropdown sentinel for "no provider connection" (an inline key is used). */
 const NO_PROVIDER_CONNECTION = "__none__";
+
+/** Provider recorded for a connection that is not tied to a known provider. */
+const CUSTOM_CONNECTION_PROVIDER = "custom";
+
+/**
+ * Whether a connection's credential and base URL can serve `model`. Bare model
+ * names and custom connections name no provider, so nothing rules them out.
+ */
+const isConnectionCompatible = (
+  connection: ProviderConnection,
+  model: string,
+) => {
+  const { provider } = extractModelAndProvider(model);
+  return (
+    !provider ||
+    connection.provider === CUSTOM_CONNECTION_PROVIDER ||
+    connection.provider === provider
+  );
+};
 
 const LLM_EXCLUDED_KEYS = new Set([
   "llm.model",
@@ -255,6 +275,13 @@ export function LlmSettingsScreen({
           ? values[LLM_PROVIDER_CONNECTION_KEY]
           : "";
       const isLinkedToConnection = Boolean(connectionValue);
+      // Offer only connections that can serve this model. A link that is
+      // already saved stays listed so it can be seen and cleared.
+      const selectableConnections = connectionOptions.filter(
+        (connection) =>
+          connection.id === connectionValue ||
+          isConnectionCompatible(connection, modelValue),
+      );
       // Show the selector whenever connections can be linked here. Include the
       // linked case so a profile pointing at an orphaned connection (its only
       // connection deleted, or the list still loading) still exposes a control
@@ -263,12 +290,29 @@ export function LlmSettingsScreen({
       const showConnectionSelector =
         showProviderConnection &&
         !isSubscriptionAuth &&
-        (isLinkedToConnection || connectionOptions.length > 0);
+        (isLinkedToConnection || selectableConnections.length > 0);
       // Surface an orphaned link (a selected id absent from the fetched list)
       // as its own option so the dropdown reflects it and can be cleared.
       const isOrphanedLink =
         isLinkedToConnection &&
         !connectionOptions.some((c) => c.id === connectionValue);
+
+      // Moving to another provider's model drops a link that cannot serve it;
+      // otherwise the request goes to the old provider's base URL with its key.
+      const handleModelChange = (nextModel: string) => {
+        onChange("llm.model", nextModel);
+        const linkedConnection = connectionOptions.find(
+          (connection) => connection.id === connectionValue,
+        );
+        if (
+          linkedConnection &&
+          extractModelAndProvider(nextModel).provider !==
+            extractModelAndProvider(modelValue).provider &&
+          !isConnectionCompatible(linkedConnection, nextModel)
+        ) {
+          onChange(LLM_PROVIDER_CONNECTION_KEY, "");
+        }
+      };
 
       const renderConnectionSelector = () => (
         <SettingsDropdownInput
@@ -280,7 +324,7 @@ export function LlmSettingsScreen({
               key: NO_PROVIDER_CONNECTION,
               label: t(I18nKey.SETTINGS$MCP_AUTH_MODE_NONE),
             },
-            ...connectionOptions.map((connection) => ({
+            ...selectableConnections.map((connection) => ({
               key: connection.id,
               label: connection.display_name,
             })),
@@ -433,7 +477,7 @@ export function LlmSettingsScreen({
                     onChange={(provider, model) => {
                       const nextModel = buildModelId(provider, model);
                       if (nextModel) {
-                        onChange("llm.model", nextModel);
+                        handleModelChange(nextModel);
                       }
                     }}
                     wrapperClassName="!flex-col !gap-6"
@@ -473,7 +517,7 @@ export function LlmSettingsScreen({
                     className="w-full"
                     value={modelValue}
                     placeholder={defaultModel}
-                    onChange={(value) => onChange("llm.model", value)}
+                    onChange={handleModelChange}
                     isDisabled={isDisabled}
                   />
 

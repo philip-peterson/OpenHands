@@ -586,6 +586,99 @@ describe("LlmSettingsScreen - provider connection selector", () => {
       await screen.findByTestId("llm-provider-connection-input"),
     ).toBeInTheDocument();
   });
+
+  describe("when the model and connection providers differ", () => {
+    const gatewayConnection: ProviderConnection = {
+      ...connection,
+      base_url: "https://gateway.example.com/v1",
+    };
+    const geminiConnection: ProviderConnection = {
+      ...connection,
+      id: "conn-2",
+      display_name: "My Gemini",
+      provider: "gemini",
+    };
+
+    async function renderProfileForm(
+      model: string,
+      connectionId: string,
+      connections: ProviderConnection[],
+    ) {
+      const latest: { control?: SdkSectionSaveControl } = {};
+      vi.spyOn(activeBackendContext, "useActiveBackend").mockReturnValue({
+        backend: mockLocalBackend,
+      } as ReturnType<typeof activeBackendContext.useActiveBackend>);
+      vi.spyOn(ProviderConnectionsService, "list").mockResolvedValue(
+        connections,
+      );
+      renderLlmSettingsScreen({
+        embedded: true,
+        hideSaveButton: true,
+        showProviderConnection: true,
+        initialValueOverrides: {
+          "llm.model": model,
+          "llm.provider_connection_id": connectionId,
+        },
+        onSaveControlChange: (control) => {
+          latest.control = control;
+        },
+      });
+      const selector = await screen.findByTestId(
+        "llm-provider-connection-input",
+      );
+      return { latest, selector };
+    }
+
+    it.each([
+      ["unlinks", "gemini/gemini-4-neon", ""],
+      ["keeps", "openai/gpt-4o-mini", "conn-1"],
+    ])(
+      "%s the connection when the model becomes %s",
+      async (_action, nextModel, expectedConnectionId) => {
+        const { latest, selector } = await renderProfileForm(
+          "openai/gpt-4o",
+          "conn-1",
+          [gatewayConnection],
+        );
+        await waitFor(() => expect(selector).toHaveValue("My OpenAI"));
+        fireEvent.click(screen.getByTestId("sdk-section-all-toggle"));
+
+        fireEvent.change(await screen.findByTestId("llm-custom-model-input"), {
+          target: { value: nextModel },
+        });
+
+        await waitFor(() =>
+          expect(latest.control?.values["llm.model"]).toBe(nextModel),
+        );
+        expect(latest.control?.values["llm.provider_connection_id"]).toBe(
+          expectedConnectionId,
+        );
+      },
+    );
+
+    it("offers only connections for the model's provider", async () => {
+      const user = userEvent.setup();
+      const { selector } = await renderProfileForm("gemini/gemini-4-neon", "", [
+        gatewayConnection,
+        geminiConnection,
+      ]);
+
+      await user.click(selector);
+
+      expect(await screen.findByText("My Gemini")).toBeInTheDocument();
+      expect(screen.queryByText("My OpenAI")).not.toBeInTheDocument();
+    });
+
+    it("still names a mismatched connection that is already linked", async () => {
+      const { selector } = await renderProfileForm(
+        "gemini/gemini-4-neon",
+        "conn-1",
+        [gatewayConnection],
+      );
+
+      await waitFor(() => expect(selector).toHaveValue("My OpenAI"));
+    });
+  });
 });
 
 describe("LlmSettingsScreen - OpenHands provider on cloud", () => {
